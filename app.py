@@ -2,92 +2,63 @@ import os
 import json
 from docx import Document
 from datetime import datetime
-import tkinter as tk
-from tkinter import messagebox # Залишено лише необхідні імпорти
+import streamlit as st # Додано Streamlit для інтерфейсу
+import io # Додано для передачі Word-файлу в Streamlit
 
+# ----------------- КОНСТАНТИ ТА БАЗИ ДАНИХ -----------------
 
-# Визначення базової директорії
+# Визначення базової директорії (для Streamlit Cloud це коренева директорія проєкту)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 template_path = os.path.join(BASE_DIR, "призначення.docx")
 
-# 1. ЗАВАНТАЖЕННЯ БАЗ ДАНИХ
-# --- База препаратів (Drugs) ---
-try:
-    with open(os.path.join(BASE_DIR, "drugs.json"), "r", encoding="utf-8") as f:
-        drugs_db = json.load(f)
-except FileNotFoundError:
-    drugs_db = {}
-    messagebox.showerror("Помилка", "Файл drugs.json не знайдено!")
-except json.JSONDecodeError as e:
-    drugs_db = {}
-    messagebox.showerror("Помилка", f"Помилка у файлі drugs.json: {e}")
+def load_db(filename):
+    """Функція для безпечного завантаження JSON файлів із Streamlit-повідомленнями про помилки."""
+    path = os.path.join(BASE_DIR, filename)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        # Заміна messagebox на Streamlit st.error/st.warning
+        if filename == "drugs.json":
+            st.error(f"Файл {filename} не знайдено! Переконайтеся, що він завантажений на GitHub.")
+        else: # Для product.json
+            st.warning(f"Файл {filename} не знайдено. Засоби будуть порожніми.")
+        return {}
+    except json.JSONDecodeError as e:
+        st.error(f"Помилка формату JSON у файлі {filename}: {e}")
+        return {}
 
-# --- База засобів (Products) ---
-try:
-    with open(os.path.join(BASE_DIR, "product.json"), "r", encoding="utf-8") as f:
-        products_db = json.load(f)
-except FileNotFoundError:
-    products_db = {}
-    messagebox.showwarning("Увага", "Файл product.json не знайдено. Засоби будуть порожніми.")
-except json.JSONDecodeError as e:
-    products_db = {}
-    messagebox.showerror("Помилка", f"Помилка у файлі product.json: {e}")
+# Завантаження баз даних
+drugs_db = load_db("drugs.json")
+products_db = load_db("product.json")
 
+# ----------------- ФУНКЦІЯ ФОРМАТУВАННЯ DOCX -----------------
 
-def format_paragraph_title(paragraph, title_text, content_text):
-    """
-    Знаходить параграф, очищує його, додає заголовок жирним курсивом
-    та додає вміст звичайним шрифтом.
-    """
-    # Очищуємо параграф від старого тексту та прогонів
+def format_paragraph_title_docx(paragraph, title_text, content_text):
+    """Форматує параграф для python-docx."""
     for run in paragraph.runs:
         run.text = ""
         
-    # Додаємо заголовок жирним курсивом
     run_title = paragraph.add_run(title_text)
     run_title.bold = True
     run_title.italic = True
     
-    # Додаємо вміст звичайним шрифтом.
     content_clean = content_text.replace('_', '').strip()
     paragraph.add_run(f" {content_clean}")
 
 
-def generate_prescription():
-    """Збирає дані з GUI та генерує Word-документ (листок призначень)."""
-    
-    # 1. ЗБІР ДАНИХ З ОСНОВНОГО ГУІ
-    patient_name = entry_name.get()
-    visit_date = entry_date.get()
-    diagnosis = entry_diag.get()
-    complaints = entry_complaints.get("1.0", tk.END).strip()
-    exams = entry_exams.get("1.0", tk.END).strip()
-    procedures = entry_procedures.get("1.0", tk.END).strip()
-    
-    # Введення для Засобів та Препаратів
-    products_input = entry_products.get().split(",")
-    products = [m.strip().lower() for m in products_input if m.strip()]
-    
-    medicines_input = entry_meds.get().split(",")
-    medicines = [m.strip().lower() for m in medicines_input if m.strip()]
+# ----------------- ОСНОВНА ФУНКЦІЯ ГЕНЕРАЦІЇ -----------------
 
-    # --- 2. ФОРМУВАННЯ СПИСКУ ПРЕПАРАТІВ (З drugs.json) ---
-    medicines_list = []
-    for index, med_abbr in enumerate(medicines, 1):
-        prefix = f"{index}. "
-        if med_abbr in drugs_db:
-            info = drugs_db[med_abbr]
-            full_name = info.get('повна_назва', med_abbr) 
-            dosage = info.get('дозування', '—')
-            medicines_list.append(f"{prefix}{full_name} — {dosage}")
-        else:
-            medicines_list.append(f"{prefix}{med_abbr.upper()} — ❌ Немає в drugs.json!")
+def generate_prescription(data):
+    """Генерує Word-документ на основі даних Streamlit."""
     
-    medicines_text = "\n" + "\n".join(medicines_list) if medicines_list else " —"
-
-    # --- 3. ФОРМУВАННЯ СПИСКУ ЗАСОБІВ (З product.json) ---
+    # 1. ФОРМУВАННЯ СПИСКІВ
+    
+    # --- PRODUCTS (ЗАСОБИ) ---
     products_list = []
+    products = [m.strip().lower() for m in data['products'].split(",") if m.strip()]
     for index, prod_abbr in enumerate(products, 1):
+        # Логіка формування списку залишена без змін
         prefix = f"{index}. "
         if prod_abbr in products_db:
             info = products_db[prod_abbr]
@@ -96,105 +67,128 @@ def generate_prescription():
             products_list.append(f"{prefix}{full_name} — {dosage}")
         else:
             products_list.append(f"{prefix}{prod_abbr.upper()} — ❌ Немає в product.json!")
-    
     products_text = "\n" + "\n".join(products_list) if products_list else " —"
 
+    # --- DRUGS (ПРЕПАРАТИ) ---
+    medicines_list = []
+    medicines = [m.strip().lower() for m in data['medicines'].split(",") if m.strip()]
+    for index, med_abbr in enumerate(medicines, 1):
+        # Логіка формування списку залишена без змін
+        prefix = f"{index}. "
+        if med_abbr in drugs_db:
+            info = drugs_db[med_abbr]
+            full_name = info.get('повна_назва', med_abbr) 
+            dosage = info.get('дозування', '—')
+            medicines_list.append(f"{prefix}{full_name} — {dosage}")
+        else:
+            medicines_list.append(f"{prefix}{med_abbr.upper()} — ❌ Немає в drugs.json!")
+    medicines_text = "\n" + "\n".join(medicines_list) if medicines_list else " —"
 
-    # відкриваємо шаблон
+    # 2. ЗАПОВНЕННЯ ДОКУМЕНТА
     try:
         doc = Document(template_path)
     except FileNotFoundError:
-        messagebox.showerror("Помилка", f"Шаблон '{template_path}' не знайдено!")
-        return
+        # Заміна messagebox на Streamlit st.error
+        st.error(f"Шаблон '{template_path}' не знайдено! Переконайтеся, що він у корені репозиторію.")
+        return None
 
-    # заповнюємо дані
+    # Заповнення параграфів документа
     for p in doc.paragraphs:
-        
-        # Обробка основних даних
         if "ПІП:" in p.text:
-            format_paragraph_title(p, "ПІП:", patient_name)
+            format_paragraph_title_docx(p, "ПІП:", data['name'])
         elif "Дата:" in p.text:
-            format_paragraph_title(p, "Дата:", visit_date)
+            format_paragraph_title_docx(p, "Дата:", data['date'])
         elif "Діагноз:" in p.text:
-            format_paragraph_title(p, "Діагноз:", diagnosis)
+            format_paragraph_title_docx(p, "Діагноз:", data['diagnosis'])
             
-        # Обробка окремих полів призначень
+        # Обробка багаторядкових полів
         elif "Скарги:" in p.text:
-            format_paragraph_title(p, "Скарги:", complaints if complaints else '—')
+            format_paragraph_title_docx(p, "Скарги:", data['complaints'] if data['complaints'] else '—')
         elif "Рекомендовані обстеження:" in p.text:
-            format_paragraph_title(p, "Рекомендовані обстеження:", exams if exams else '—')
+            format_paragraph_title_docx(p, "Рекомендовані обстеження:", data['exams'] if data['exams'] else '—')
         elif "Рекомендовані процедури:" in p.text:
-            format_paragraph_title(p, "Рекомендовані процедури:", procedures if procedures else '—')
+            format_paragraph_title_docx(p, "Рекомендовані процедури:", data['procedures'] if data['procedures'] else '—')
 
-        # --- ЗАПОВНЕННЯ "Призначено засоби:" (Products) ---
+        # Обробка списків (Засоби та Препарати)
         elif "Призначено засоби:" in p.text:
-            title = "Призначено засоби:"
-            for run in p.runs: run.text = "" 
-            run_title = p.add_run(title)
-            run_title.bold = True
-            run_title.italic = True
+            p.clear() 
+            p.add_run("Призначено засоби:").bold = True; p.add_run("Призначено засоби:").italic = True 
             p.add_run(products_text)
 
-        # --- ЗАПОВНЕННЯ "Призначено препарати:" (Drugs) ---
         elif "Призначено препарати:" in p.text:
-            title = "Призначено препарати:"
-            for run in p.runs: run.text = "" 
-            run_title = p.add_run(title)
-            run_title.bold = True
-            run_title.italic = True
+            p.clear()
+            p.add_run("Призначено препарати:").bold = True; p.add_run("Призначено препарати:").italic = True 
             p.add_run(medicines_text)
             
-        # --- ПОЛЕ "Рекомендовані препарати:" ---
         elif "Рекомендовані препарати:" in p.text:
-            format_paragraph_title(p, "Рекомендовані препарати:", "—")
+            format_paragraph_title_docx(p, "Рекомендовані препарати:", "—")
             
-    # Збереження документа
-    filename = os.path.join(BASE_DIR, f"prescription_{datetime.now().strftime('%Y%m%d_%H%M%S')}.docx")
-    doc.save(filename)
+    return doc # Повертаємо об'єкт документа, а не зберігаємо на диск
 
-    # повідомлення + відкриття документа
-    messagebox.showinfo("Готово", f"Листок призначень збережено:\n{filename}")
-    os.startfile(filename)
 
-# ---------------- GUI ----------------
-root = tk.Tk()
-root.title("Листок призначень")
-root.geometry("420x700") 
+# ----------------- ФУНКЦІЯ STREAMLIT GUI -----------------
 
-tk.Label(root, text="ПІБ пацієнта:").pack()
-entry_name = tk.Entry(root, width=40)
-entry_name.pack()
+def app():
+    # Налаштування сторінки
+    st.set_page_config(page_title="Листок призначень", layout="centered")
+    st.title("📄 Генератор Листка Призначень (Веб)")
+    
+    st.markdown("---")
+    st.header("Основна Інформація")
+    
+    # 1. Заміна елементів Tkinter (entry) на Streamlit (st.text_input)
+    name = st.text_input("ПІБ пацієнта:", placeholder="Іванов Іван Іванович")
+    date = st.text_input("Дата візиту (дд.мм.рррр):", value=datetime.now().strftime("%d.%m.%Y"))
+    diagnosis = st.text_input("Діагноз:")
 
-tk.Label(root, text="Дата візиту (дд.мм.рррр):").pack()
-entry_date = tk.Entry(root, width=40)
-entry_date.pack()
+    st.markdown("---")
+    st.header("Анамнез та Рекомендації")
+    
+    # 2. Заміна елементів Tkinter (Text) на Streamlit (st.text_area)
+    complaints = st.text_area("Скарги:")
+    exams = st.text_area("Рекомендовані обстеження:")
+    procedures = st.text_area("Рекомендовані процедури:")
+    
+    st.markdown("---")
+    st.header("Призначення (Скорочення через кому)")
+    
+    # 3. Призначення
+    products = st.text_input("Засоби (product.json):", placeholder="calm, velour")
+    medicines = st.text_input("Препарати (drugs.json):", placeholder="minox, finast")
+    
+    # Збір даних для передачі у функцію генерації
+    data = {
+        'name': name, 'date': date, 'diagnosis': diagnosis, 
+        'complaints': complaints, 'exams': exams, 'procedures': procedures,
+        'products': products, 'medicines': medicines
+    }
 
-tk.Label(root, text="Діагноз:").pack()
-entry_diag = tk.Entry(root, width=40)
-entry_diag.pack()
+    st.markdown("---")
+    
+    if st.button("📥 Згенерувати та Завантажити Листок", type="primary"):
+        if not name or not diagnosis:
+            st.error("Будь ласка, заповніть ПІБ та Діагноз.")
+            return
 
-tk.Label(root, text="Скарги:").pack()
-entry_complaints = tk.Text(root, width=40, height=4)
-entry_complaints.pack()
+        doc = generate_prescription(data)
+        
+        if doc:
+            # Збереження документа у буфері пам'яті (io.BytesIO)
+            # Це необхідно, тому що Streamlit Cloud не дозволяє зберігати файли на диск
+            bio = io.BytesIO()
+            doc.save(bio)
+            
+            # Надаємо кнопку для завантаження файлу користувачеві
+            filename = f"Призначення_{data['name'].split()[0]}_{datetime.now().strftime('%Y%m%d')}.docx"
+            
+            st.download_button(
+                label="✅ Клацніть, щоб Завантажити DOCX",
+                data=bio.getvalue(),
+                file_name=filename,
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+            st.success("Файл успішно згенеровано! Завантажте його за посиланням вище.")
 
-tk.Label(root, text="Рекомендовані обстеження:").pack()
-entry_exams = tk.Text(root, width=40, height=4)
-entry_exams.pack()
 
-tk.Label(root, text="Рекомендовані процедури:").pack()
-entry_procedures = tk.Text(root, width=40, height=4)
-entry_procedures.pack()
-
-# ПОЛЕ ДЛЯ ЗАСОБІВ (product.json)
-tk.Label(root, text="Засоби (скорочення через кому):").pack()
-entry_products = tk.Entry(root, width=40)
-entry_products.pack()
-
-# ПОЛЕ ДЛЯ ПРЕПАРАТІВ (drugs.json)
-tk.Label(root, text="Препарати (скорочення через кому):").pack() 
-entry_meds = tk.Entry(root, width=40)
-entry_meds.pack()
-
-tk.Button(root, text="Згенерувати листок", command=generate_prescription).pack(pady=10)
-
-root.mainloop()
+if __name__ == '__main__':
+    app()
